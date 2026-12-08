@@ -1,0 +1,25 @@
+{
+  "label": "B",
+  "session_id": "01a25471-ba72-74bb-8150-0e75747236e5",
+  "rollout": "D:\\gsb-test\\gsb-auto\\runs\\round2-01-20261208-145749\\B\\01a25471-ba72-74bb-8150-0e75747236e5-B.jsonl",
+  "rollout_bytes": 367426,
+  "workspace": "D:\\gsb-test\\gsb-auto\\runs\\round2-01-20261208-145749\\B\\workspace",
+  "files": [
+    "FIXES.md",
+    "README.md",
+    "_check.js",
+    "_tmp.txt",
+    "index.html"
+  ],
+  "steps": 25,
+  "finished": true,
+  "duration_s": 209.85,
+  "input_tokens": 1626237,
+  "output_tokens": 52628,
+  "last_message": "已完成横版像素跑酷游戏（方案 B），全部代码在单文件 `index.html` 中（约 62KB，HTML/CSS/JS 全内联，零外部依赖，双击即可玩）。\n\n## 交付文件\n- **`index.html`** — 完整游戏（唯一必需文件）\n- **`README.md`** — 运行方式、必死检测实现说明、玩法系统关系图\n- **`FIXES.md`** — 开发中排查并修复的 10 个 bug 记录\n- `_check.js` / `_tmp.txt` — 可删除的辅助文件\n\n## 已实现的验收点\n\n**四套核心动作**：跳跃（长按大跳、松手截断）、二段跳（−20% 能量）、滑铲（0.42s，碰撞盒 40→20px）、冲刺（Shift，0.26s 无敌 + 可撞碎障碍 +50 分，3s 冷却）。\n\n**能量系统**：0–100%，每秒 +8%，落地 +15%（`landed` 标志保证每帧最多触发一次），二段跳 −20%、冲刺 −40%。\n\n**4 种道具**：磁铁 8s（260px 吸附）、护盾（免疫一次）、加速 6s（×1.5）、双倍分 10s；HUD 右下角显示图标 + 倒",
+  "error": null,
+  "status": "ok",
+  "task_complete": true,
+  "prompt_file": "D:\\gsb-test\\gsb-auto\\prompts\\round2.md",
+  "prompt_chars": 2064
+}
