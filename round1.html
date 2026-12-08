@@ -1,0 +1,951 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>像素跑酷 · 横版跳跃</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      user-select: none;
+    }
+    body {
+      background: #1a1e2c;
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      font-family: 'Courier New', Courier, monospace;
+    }
+    .game-wrapper {
+      background: #0b0d14;
+      padding: 16px 16px 20px;
+      border-radius: 24px;
+      box-shadow: 0 12px 0 #05070a, 0 20px 30px rgba(0,0,0,0.6);
+      border: 2px solid #3d405b;
+    }
+    canvas {
+      display: block;
+      width: 800px;
+      height: 400px;
+      image-rendering: crisp-edges;
+      image-rendering: pixelated;
+      border-radius: 12px;
+      background: #8ecae6;
+      box-shadow: inset 0 0 0 4px #5e7a8a, 0 8px 0 #2d3e4e;
+      cursor: pointer;
+    }
+    .hint {
+      display: flex;
+      justify-content: space-between;
+      color: #a8b9cc;
+      font-size: 14px;
+      font-weight: bold;
+      padding: 8px 8px 0;
+      letter-spacing: 1px;
+      text-shadow: 2px 2px 0 #0a0c12;
+    }
+  </style>
+</head>
+<body>
+<div class="game-wrapper">
+  <canvas id="gameCanvas" width="800" height="400"></canvas>
+  <div class="hint">
+    <span>空格 / 点击 跳跃</span>
+    <span>P / Esc 暂停</span>
+  </div>
+</div>
+<script>
+  (function() {
+    // ---------- 画布与上下文 ----------
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = false;   // 像素风
+
+    // ---------- 固定尺寸 ----------
+    const CANVAS_W = 800;
+    const CANVAS_H = 400;
+    const GROUND_Y = 340;                // 地面顶部Y坐标 (地面高度60)
+
+    // ---------- 物理参数 (可调) ----------
+    const GRAVITY = 0.55;                // 重力加速度
+    const JUMP_FORCE = -9.8;             // 跳跃初速度 (负值向上)
+    const MAX_FALL_SPEED = 12;           // 最大下落速度
+    const JUMP_HOLD_ACCEL = -0.25;       // 长按时每帧额外上升加速度 (按住跳跃键时)
+    const JUMP_HOLD_MAX_FRAMES = 12;     // 长按生效的最大帧数
+
+    // ---------- 速度参数 ----------
+    const BASE_SPEED = 4.2;              // 初始移动速度
+    const MAX_SPEED = 9.0;               // 速度上限
+    const SPEED_INCREASE_PER_SEC = 0.09; // 每秒增加速度
+
+    // ---------- 玩家参数 ----------
+    const PLAYER_W = 24;                 // 碰撞盒宽
+    const PLAYER_H = 32;                 // 碰撞盒高
+    const PLAYER_GROUND_OFFSET = GROUND_Y - PLAYER_H; // 站立时y坐标
+
+    // ---------- 世界参数 ----------
+    const PIXELS_PER_SCORE = 100;        // 每100像素+1分
+    const COIN_SCORE = 10;
+
+    // ---------- 游戏状态 ----------
+    let gameState = 'start';             // 'start', 'playing', 'paused', 'gameover'
+    let score = 0;
+    let coinsCollected = 0;
+    let distance = 0;                    // 累计像素距离
+    let bestScore = 0;
+
+    // 从 localStorage 读取最高分
+    try {
+      const saved = localStorage.getItem('pixelRunnerBestScore');
+      if (saved !== null) bestScore = parseInt(saved, 10) || 0;
+    } catch (e) { /* 忽略隐私模式错误 */ }
+
+    // ---------- 玩家对象 ----------
+    const player = {
+      x: 140,                            // 固定水平位置 (世界滚动)
+      y: PLAYER_GROUND_OFFSET,
+      vy: 0,
+      w: PLAYER_W,
+      h: PLAYER_H,
+      isGrounded: true,
+      jumpHeld: false,
+      jumpHoldFrames: 0,
+      // 动画相关
+      runFrame: 0,
+      squash: 0,                         // 落地形变 (0~1)
+      facing: 1,
+    };
+
+    // ---------- 世界对象 ----------
+    let platforms = [];                  // 地面障碍/浮空平台 {x, y, w, h, type}
+    let coins = [];                      // 金币 {x, y, collected}
+    let groundObstacles = [];            // 地面障碍物 (单独维护，用于碰撞) 实际复用platforms
+
+    // 世界滚动偏移 (累计)
+    let worldOffset = 0;                 // 已滚动的像素 (用于生成)
+
+    // 生成控制
+    let nextPlatformX = 0;               // 下一个平台的生成x坐标 (世界坐标)
+    let nextCoinX = 0;
+
+    // 速度相关
+    let currentSpeed = BASE_SPEED;
+    let gameTime = 0;                    // 秒
+
+    // 帧率控制
+    let lastTimestamp = 0;
+    let accumulator = 0;
+    const FIXED_DELTA = 1 / 60;          // 固定步长
+
+    // ---------- 辅助函数 ----------
+    function resetGame() {
+      // 重置玩家
+      player.y = PLAYER_GROUND_OFFSET;
+      player.vy = 0;
+      player.isGrounded = true;
+      player.jumpHeld = false;
+      player.jumpHoldFrames = 0;
+      player.squash = 0;
+      player.runFrame = 0;
+
+      // 重置世界
+      platforms = [];
+      coins = [];
+      groundObstacles = [];
+      worldOffset = 0;
+      nextPlatformX = 600;               // 第一个障碍稍远一点
+      nextCoinX = 400;
+
+      // 重置分数
+      score = 0;
+      coinsCollected = 0;
+      distance = 0;
+      gameTime = 0;
+      currentSpeed = BASE_SPEED;
+
+      // 预生成一些初始金币和平台
+      generateInitialWorld();
+    }
+
+    // 生成初始世界 (确保开局安全)
+    function generateInitialWorld() {
+      // 在起点附近放一排金币
+      for (let i = 0; i < 5; i++) {
+        coins.push({
+          x: 350 + i * 35,
+          y: GROUND_Y - 80,
+          collected: false,
+          w: 14,
+          h: 14
+        });
+      }
+      // 第一个平台 (低矮，可跳可不跳)
+      platforms.push({
+        x: 700,
+        y: GROUND_Y - 20,
+        w: 60,
+        h: 20,
+        type: 'ground'
+      });
+      nextPlatformX = 950;
+      nextCoinX = 800;
+    }
+
+    // ---------- 生成器 ----------
+    // 根据当前速度计算最大跳跃距离 (用于安全检查)
+    function getMaxJumpDistance() {
+      // 粗略估算: 跳跃时间 ≈ 2 * |JUMP_FORCE| / GRAVITY ≈ 35.6 帧
+      // 加上长按额外上升, 保守取 40 帧
+      const jumpFrames = 40;
+      const maxSpeed = Math.min(MAX_SPEED, currentSpeed + 2); // 安全余量
+      return jumpFrames * maxSpeed;
+    }
+
+    // 生成新的平台/障碍
+    function generateNextPlatform() {
+      const currentX = nextPlatformX;
+      const maxJumpDist = getMaxJumpDistance();
+
+      // 随机选择类型: 地面障碍 (必须跳过) 或 浮空平台 (可踩)
+      const rand = Math.random();
+      let type, y, w, h;
+
+      if (rand < 0.55) {
+        // 地面障碍 (需要跳过)
+        type = 'ground';
+        w = 20 + Math.floor(Math.random() * 20);  // 20~40
+        h = 20 + Math.floor(Math.random() * 16);  // 20~36
+        y = GROUND_Y - h;
+      } else if (rand < 0.8) {
+        // 浮空平台 (可站立)
+        type = 'floating';
+        w = 50 + Math.floor(Math.random() * 40);  // 50~90
+        h = 16;
+        // 高度在 60~110 像素之间
+        const floatHeight = 60 + Math.floor(Math.random() * 50);
+        y = GROUND_Y - floatHeight - h;
+      } else {
+        // 高台 (地面上的高障碍，需要大跳)
+        type = 'tall';
+        w = 24 + Math.floor(Math.random() * 16);
+        h = 40 + Math.floor(Math.random() * 20);  // 40~60
+        y = GROUND_Y - h;
+      }
+
+      // 安全检查: 确保从上一个可站立点能跳到这个位置
+      // 简单策略: 如果距离太远，强制改为浮空平台并拉近
+      const lastPlatform = platforms.length > 0 ? platforms[platforms.length - 1] : null;
+      const lastX = lastPlatform ? lastPlatform.x + lastPlatform.w : 0;
+      const gap = currentX - lastX;
+
+      // 如果间隙超过最大跳跃距离的80%，调整位置
+      if (gap > maxJumpDist * 0.8 && lastX > 0) {
+        // 把当前平台拉近
+        nextPlatformX = lastX + Math.floor(maxJumpDist * 0.5);
+        return generateNextPlatform(); // 递归重新生成
+      }
+
+      // 避免在地面障碍后面紧接着生成另一个地面障碍导致必死
+      // 检查前一个平台是否为地面障碍且距离过近
+      if (lastPlatform && lastPlatform.type === 'ground') {
+        const safeGap = 90 + Math.floor(Math.random() * 60); // 最小安全间隙
+        if (currentX - (lastPlatform.x + lastPlatform.w) < safeGap) {
+          nextPlatformX = lastPlatform.x + lastPlatform.w + safeGap;
+          return generateNextPlatform();
+        }
+      }
+
+      // 添加平台
+      platforms.push({
+        x: currentX,
+        y: y,
+        w: w,
+        h: h,
+        type: type
+      });
+
+      // 计算下一个生成位置
+      const baseGap = 140 + Math.floor(Math.random() * 180); // 140~320
+      // 随着时间推移，间隙略微减小 (难度增加)
+      const difficultyFactor = Math.min(1, gameTime / 120); // 2分钟达到最大
+      const gapReduction = Math.floor(baseGap * 0.25 * difficultyFactor);
+      let nextGap = Math.max(100, baseGap - gapReduction);
+
+      // 根据速度调整，确保可跳过
+      nextGap = Math.min(nextGap, Math.floor(maxJumpDist * 0.7));
+
+      nextPlatformX = currentX + w + nextGap;
+    }
+
+    // 生成金币
+    function generateCoins() {
+      const currentX = nextCoinX;
+      // 避免金币与平台重叠 (简单检查)
+      let overlap = false;
+      for (let p of platforms) {
+        if (currentX + 100 > p.x && currentX < p.x + p.w) {
+          overlap = true;
+          break;
+        }
+      }
+      if (overlap) {
+        nextCoinX += 120;
+        return;
+      }
+
+      const pattern = Math.floor(Math.random() * 3); // 0:直线, 1:弧线, 2:阶梯
+      const coinCount = 3 + Math.floor(Math.random() * 4); // 3~6
+      const spacing = 30;
+
+      for (let i = 0; i < coinCount; i++) {
+        let cx = currentX + i * spacing;
+        let cy;
+
+        if (pattern === 0) {
+          // 直线 (水平)
+          cy = GROUND_Y - 80;
+        } else if (pattern === 1) {
+          // 弧线 (抛物线形状)
+          const t = i / (coinCount - 1 || 1);
+          const arcHeight = 50;
+          cy = GROUND_Y - 70 - Math.sin(t * Math.PI) * arcHeight;
+        } else {
+          // 阶梯
+          cy = GROUND_Y - 60 - i * 18;
+          if (cy < 50) cy = 50 + (i % 3) * 20;
+        }
+
+        // 确保金币不嵌入地面
+        if (cy > GROUND_Y - 20) cy = GROUND_Y - 30;
+
+        coins.push({
+          x: cx,
+          y: cy,
+          collected: false,
+          w: 14,
+          h: 14
+        });
+      }
+
+      nextCoinX = currentX + coinCount * spacing + 80 + Math.floor(Math.random() * 100);
+    }
+
+    // 更新世界生成
+    function updateWorldGeneration() {
+      // 生成平台: 当最右侧平台距离玩家右侧不足一屏时生成
+      while (nextPlatformX < worldOffset + CANVAS_W + 400) {
+        generateNextPlatform();
+      }
+
+      // 生成金币
+      while (nextCoinX < worldOffset + CANVAS_W + 300) {
+        generateCoins();
+      }
+
+      // 清理已经移出屏幕左侧的对象 (回收内存)
+      const leftBound = worldOffset - 200;
+      platforms = platforms.filter(p => p.x + p.w > leftBound);
+      coins = coins.filter(c => c.x > leftBound);
+    }
+
+    // ---------- 碰撞检测 (AABB) ----------
+    function rectCollide(a, b) {
+      return a.x < b.x + b.w &&
+             a.x + a.w > b.x &&
+             a.y < b.y + b.h &&
+             a.y + a.h > b.y;
+    }
+
+    // 获取玩家碰撞盒 (世界坐标)
+    function getPlayerRect() {
+      return {
+        x: worldOffset + player.x,
+        y: player.y,
+        w: player.w,
+        h: player.h
+      };
+    }
+
+    // ---------- 更新逻辑 (每帧) ----------
+    function updateGame(dt) {
+      if (gameState !== 'playing') return;
+
+      // 时间累积
+      gameTime += dt;
+
+      // 速度平滑递增
+      currentSpeed = Math.min(MAX_SPEED, BASE_SPEED + gameTime * SPEED_INCREASE_PER_SEC);
+
+      // 距离累积 (基于速度)
+      const moveAmount = currentSpeed * dt * 60; // 转换为每帧像素
+      worldOffset += moveAmount;
+      distance = worldOffset;
+
+      // 分数: 每100像素+1分 (使用距离)
+      score = Math.floor(distance / PIXELS_PER_SCORE) + coinsCollected * COIN_SCORE;
+
+      // 玩家物理
+      // 重力
+      player.vy += GRAVITY * dt * 60;
+      if (player.vy > MAX_FALL_SPEED) player.vy = MAX_FALL_SPEED;
+
+      // 长按跳跃上升 (仅当按住且还在上升阶段)
+      if (player.jumpHeld && player.jumpHoldFrames > 0 && player.vy < 0) {
+        player.vy += JUMP_HOLD_ACCEL * dt * 60;
+        player.jumpHoldFrames -= dt * 60;
+        if (player.jumpHoldFrames < 0) player.jumpHoldFrames = 0;
+      }
+
+      // 更新y位置
+      player.y += player.vy * dt * 60;
+
+      // 地面碰撞 (基础地面)
+      if (player.y + player.h >= GROUND_Y) {
+        player.y = GROUND_Y - player.h;
+        player.vy = 0;
+        if (!player.isGrounded) {
+          // 落地形变
+          player.squash = 1.0;
+          player.isGrounded = true;
+        }
+        player.jumpHoldFrames = 0;
+      } else {
+        player.isGrounded = false;
+      }
+
+      // 平台碰撞 (从上方落下)
+      const playerRect = getPlayerRect();
+      for (let p of platforms) {
+        // 平台世界坐标
+        const platRect = {
+          x: p.x,
+          y: p.y,
+          w: p.w,
+          h: p.h
+        };
+
+        // 仅当玩家下落且与平台碰撞
+        if (player.vy >= 0 && rectCollide(playerRect, platRect)) {
+          // 检查是否从上方落下 (玩家底部在平台顶部附近)
+          const playerBottom = playerRect.y + playerRect.h;
+          if (playerBottom - player.vy * dt * 60 <= p.y + 8) {
+            // 落到平台上
+            player.y = p.y - player.h;
+            player.vy = 0;
+            if (!player.isGrounded) {
+              player.squash = 1.0;
+              player.isGrounded = true;
+            }
+            player.jumpHoldFrames = 0;
+            // 更新碰撞盒引用
+            playerRect.y = player.y;
+          }
+        }
+      }
+
+      // 落地形变恢复
+      if (player.squash > 0) {
+        player.squash -= dt * 6;
+        if (player.squash < 0) player.squash = 0;
+      }
+
+      // 金币收集
+      const playerRectForCoin = getPlayerRect();
+      for (let c of coins) {
+        if (c.collected) continue;
+        const coinRect = { x: c.x, y: c.y, w: c.w, h: c.h };
+        if (rectCollide(playerRectForCoin, coinRect)) {
+          c.collected = true;
+          coinsCollected++;
+          score += COIN_SCORE;
+        }
+      }
+
+      // 碰撞检测: 与平台/障碍物 (致命)
+      const playerRectFinal = getPlayerRect();
+      for (let p of platforms) {
+        // 地面障碍和高台是致命的，浮空平台只有侧面/底部碰撞才致命
+        // 但为了简单且符合跑酷习惯: 所有平台从侧面/底部碰撞都算死亡
+        // 但浮空平台从上方站立是安全的 (已处理)
+        // 所以这里只检查侧面/底部碰撞
+        const platRect = { x: p.x, y: p.y, w: p.w, h: p.h };
+        if (rectCollide(playerRectFinal, platRect)) {
+          // 检查是否是从上方站立 (已经处理过，排除)
+          const playerBottom = playerRectFinal.y + playerRectFinal.h;
+          const platTop = p.y;
+          // 如果玩家底部在平台顶部附近且速度向下，视为站立，不死亡
+          if (player.vy >= 0 && playerBottom - platTop < 12 && playerBottom > platTop) {
+            continue; // 安全站立
+          }
+          // 其他情况死亡
+          triggerGameOver();
+          return;
+        }
+      }
+
+      // 更新动画帧
+      if (player.isGrounded) {
+        player.runFrame += dt * 12;
+      } else {
+        player.runFrame = 0;
+      }
+
+      // 世界生成
+      updateWorldGeneration();
+
+      // 更新最高分 (实时)
+      if (score > bestScore) {
+        bestScore = score;
+        try {
+          localStorage.setItem('pixelRunnerBestScore', bestScore);
+        } catch (e) {}
+      }
+    }
+
+    // ---------- 游戏结束 ----------
+    function triggerGameOver() {
+      gameState = 'gameover';
+      // 更新最高分
+      if (score > bestScore) {
+        bestScore = score;
+        try {
+          localStorage.setItem('pixelRunnerBestScore', bestScore);
+        } catch (e) {}
+      }
+    }
+
+    // ---------- 跳跃 ----------
+    function jump() {
+      if (gameState !== 'playing') return;
+      if (player.isGrounded) {
+        player.vy = JUMP_FORCE;
+        player.isGrounded = false;
+        player.jumpHeld = true;
+        player.jumpHoldFrames = JUMP_HOLD_MAX_FRAMES;
+        player.squash = 0;
+      }
+    }
+
+    function releaseJump() {
+      player.jumpHeld = false;
+      player.jumpHoldFrames = 0;
+    }
+
+    // ---------- 渲染 ----------
+    function render() {
+      ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+
+      // 绘制天空渐变 (像素风用色块)
+      const skyGradient = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
+      skyGradient.addColorStop(0, '#8ecae6');
+      skyGradient.addColorStop(0.7, '#a2d2ff');
+      ctx.fillStyle = skyGradient;
+      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+      // 绘制远处云 (简单像素云)
+      ctx.fillStyle = '#ffffff';
+      for (let i = 0; i < 3; i++) {
+        const cloudX = (i * 300 - worldOffset * 0.2) % 1000;
+        ctx.fillRect(cloudX, 50, 60, 20);
+        ctx.fillRect(cloudX + 15, 35, 30, 20);
+        ctx.fillRect(cloudX + 40, 45, 25, 15);
+      }
+
+      // 绘制地面
+      ctx.fillStyle = '#6b8c5c';
+      ctx.fillRect(0, GROUND_Y, CANVAS_W, CANVAS_H - GROUND_Y);
+      // 地面细节 (像素纹理)
+      ctx.fillStyle = '#5a7a4a';
+      for (let x = 0; x < CANVAS_W; x += 20) {
+        const offset = Math.floor(worldOffset * 0.8) % 40;
+        ctx.fillRect(x - offset, GROUND_Y + 8, 10, 4);
+        ctx.fillRect(x - offset + 10, GROUND_Y + 20, 8, 3);
+      }
+      // 地面顶部亮线
+      ctx.fillStyle = '#8fbc7a';
+      ctx.fillRect(0, GROUND_Y - 2, CANVAS_W, 4);
+
+      // 绘制平台/障碍
+      for (let p of platforms) {
+        const screenX = p.x - worldOffset;
+        if (screenX > CANVAS_W || screenX + p.w < 0) continue;
+
+        if (p.type === 'ground' || p.type === 'tall') {
+          // 地面障碍: 深色石块
+          ctx.fillStyle = '#5d4037';
+          ctx.fillRect(screenX, p.y, p.w, p.h);
+          ctx.fillStyle = '#795548';
+          ctx.fillRect(screenX + 2, p.y + 2, p.w - 4, p.h - 4);
+          // 像素纹理
+          ctx.fillStyle = '#4e342e';
+          ctx.fillRect(screenX + 4, p.y + 6, 6, 6);
+          ctx.fillRect(screenX + p.w - 12, p.y + p.h - 12, 8, 8);
+        } else {
+          // 浮空平台: 木质
+          ctx.fillStyle = '#8d6e63';
+          ctx.fillRect(screenX, p.y, p.w, p.h);
+          ctx.fillStyle = '#a1887f';
+          ctx.fillRect(screenX + 2, p.y + 2, p.w - 4, p.h - 4);
+          // 木纹
+          ctx.fillStyle = '#6d4c41';
+          for (let i = 0; i < p.w; i += 12) {
+            ctx.fillRect(screenX + i + 4, p.y + 4, 4, p.h - 8);
+          }
+        }
+      }
+
+      // 绘制金币
+      for (let c of coins) {
+        if (c.collected) continue;
+        const screenX = c.x - worldOffset;
+        if (screenX > CANVAS_W || screenX + c.w < 0) continue;
+
+        // 金币: 黄色圆角矩形 + 高光
+        ctx.fillStyle = '#ffd700';
+        ctx.fillRect(screenX, c.y, c.w, c.h);
+        ctx.fillStyle = '#ffea00';
+        ctx.fillRect(screenX + 2, c.y + 2, c.w - 4, c.h - 4);
+        ctx.fillStyle = '#ffb300';
+        ctx.fillRect(screenX + 4, c.y + 4, 4, 4);
+        // 闪光
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(screenX + c.w - 6, c.y + 2, 2, 2);
+      }
+
+      // 绘制玩家 (像素小人)
+      drawPlayer();
+
+      // 绘制UI
+      drawUI();
+    }
+
+    function drawPlayer() {
+      const screenX = player.x;
+      // 形变效果 (落地压扁)
+      const squash = player.squash;
+      const squashW = 1 + squash * 0.3;
+      const squashH = 1 - squash * 0.3;
+      const drawW = player.w * squashW;
+      const drawH = player.h * squashH;
+      const drawX = screenX - (drawW - player.w) / 2;
+      const drawY = player.y + (player.h - drawH);
+
+      // 身体 (蓝色衣服)
+      ctx.fillStyle = '#1e88e5';
+      ctx.fillRect(drawX, drawY, drawW, drawH * 0.7);
+
+      // 头部 (肤色)
+      ctx.fillStyle = '#ffcc80';
+      ctx.fillRect(drawX + 4, drawY - 4, drawW - 8, 12);
+
+      // 眼睛
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(drawX + 6, drawY - 1, 3, 3);
+      ctx.fillRect(drawX + drawW - 9, drawY - 1, 3, 3);
+
+      // 腿部动画
+      ctx.fillStyle = '#0d47a1';
+      if (player.isGrounded) {
+        // 奔跑摆动
+        const legSwing = Math.sin(player.runFrame) * 5;
+        ctx.fillRect(drawX + 2, drawY + drawH * 0.7, 5, 8 + legSwing);
+        ctx.fillRect(drawX + drawW - 7, drawY + drawH * 0.7, 5, 8 - legSwing);
+      } else {
+        // 跳跃姿势: 腿分开
+        ctx.fillRect(drawX + 2, drawY + drawH * 0.7, 5, 10);
+        ctx.fillRect(drawX + drawW - 7, drawY + drawH * 0.7, 5, 6);
+      }
+
+      // 手臂
+      ctx.fillStyle = '#ffcc80';
+      if (player.isGrounded) {
+        ctx.fillRect(drawX - 3, drawY + 6, 4, 10);
+        ctx.fillRect(drawX + drawW - 1, drawY + 6, 4, 10);
+      } else {
+        // 跳跃时手臂向上
+        ctx.fillRect(drawX - 3, drawY - 2, 4, 12);
+        ctx.fillRect(drawX + drawW - 1, drawY - 2, 4, 12);
+      }
+    }
+
+    function drawUI() {
+      // 分数、金币、距离
+      ctx.font = 'bold 20px "Courier New", monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+
+      // 分数
+      ctx.fillStyle = '#000000';
+      ctx.fillText(`分数: ${score}`, 18, 18);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(`分数: ${score}`, 16, 16);
+
+      // 金币
+      ctx.fillStyle = '#000000';
+      ctx.fillText(`金币: ${coinsCollected}`, 18, 48);
+      ctx.fillStyle = '#ffd700';
+      ctx.fillText(`金币: ${coinsCollected}`, 16, 46);
+
+      // 距离
+      ctx.fillStyle = '#000000';
+      ctx.fillText(`距离: ${Math.floor(distance)}m`, 18, 78);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(`距离: ${Math.floor(distance)}m`, 16, 76);
+
+      // 最高分 (右上角)
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#000000';
+      ctx.fillText(`最高: ${bestScore}`, CANVAS_W - 18, 18);
+      ctx.fillStyle = '#ffea00';
+      ctx.fillText(`最高: ${bestScore}`, CANVAS_W - 20, 16);
+
+      // 暂停提示
+      if (gameState === 'paused') {
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 48px "Courier New", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('暂停', CANVAS_W / 2, CANVAS_H / 2);
+        ctx.font = 'bold 20px "Courier New", monospace';
+        ctx.fillText('按 P 或 Esc 继续', CANVAS_W / 2, CANVAS_H / 2 + 60);
+      }
+    }
+
+    // ---------- 绘制开始/结束界面 (覆盖在canvas上) ----------
+    function drawStartScreen() {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      // 标题
+      ctx.font = 'bold 56px "Courier New", monospace';
+      ctx.fillStyle = '#ffd700';
+      ctx.fillText('像素跑酷', CANVAS_W / 2 + 4, 104);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText('像素跑酷', CANVAS_W / 2, 100);
+
+      // 操作说明
+      ctx.font = 'bold 22px "Courier New", monospace';
+      ctx.fillStyle = '#a8dadc';
+      ctx.fillText('空格 / 点击 跳跃', CANVAS_W / 2, 190);
+      ctx.fillText('长按跳得更高', CANVAS_W / 2, 230);
+      ctx.fillText('P / Esc 暂停', CANVAS_W / 2, 270);
+
+      // 开始按钮
+      const btnW = 200;
+      const btnH = 60;
+      const btnX = CANVAS_W / 2 - btnW / 2;
+      const btnY = 320;
+
+      ctx.fillStyle = '#4caf50';
+      ctx.fillRect(btnX, btnY, btnW, btnH);
+      ctx.fillStyle = '#66bb6a';
+      ctx.fillRect(btnX + 4, btnY + 4, btnW - 8, btnH - 8);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 28px "Courier New", monospace';
+      ctx.fillText('开始游戏', CANVAS_W / 2, btnY + btnH / 2 + 2);
+
+      // 最高分
+      ctx.font = 'bold 20px "Courier New", monospace';
+      ctx.fillStyle = '#ffea00';
+      ctx.fillText(`最高分: ${bestScore}`, CANVAS_W / 2, 160);
+    }
+
+    function drawGameOverScreen() {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      // 标题
+      ctx.font = 'bold 48px "Courier New", monospace';
+      ctx.fillStyle = '#ff6b6b';
+      ctx.fillText('游戏结束', CANVAS_W / 2 + 3, 83);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText('游戏结束', CANVAS_W / 2, 80);
+
+      // 统计
+      ctx.font = 'bold 24px "Courier New", monospace';
+      ctx.fillStyle = '#a8dadc';
+      ctx.fillText(`本局分数: ${score}`, CANVAS_W / 2, 160);
+      ctx.fillText(`金币数: ${coinsCollected}`, CANVAS_W / 2, 205);
+      ctx.fillText(`距离: ${Math.floor(distance)}m`, CANVAS_W / 2, 250);
+
+      // 最高分
+      ctx.fillStyle = '#ffea00';
+      ctx.fillText(`最高分: ${bestScore}`, CANVAS_W / 2, 300);
+
+      // 重新开始按钮
+      const btnW = 220;
+      const btnH = 60;
+      const btnX = CANVAS_W / 2 - btnW / 2;
+      const btnY = 345;
+
+      ctx.fillStyle = '#e67e22';
+      ctx.fillRect(btnX, btnY, btnW, btnH);
+      ctx.fillStyle = '#f39c12';
+      ctx.fillRect(btnX + 4, btnY + 4, btnW - 8, btnH - 8);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 28px "Courier New", monospace';
+      ctx.fillText('重新开始', CANVAS_W / 2, btnY + btnH / 2 + 2);
+    }
+
+    // ---------- 主循环 (固定时间步长) ----------
+    function gameLoop(timestamp) {
+      if (!lastTimestamp) lastTimestamp = timestamp;
+      const deltaTime = Math.min(0.1, (timestamp - lastTimestamp) / 1000); // 限制最大0.1秒
+      lastTimestamp = timestamp;
+
+      accumulator += deltaTime;
+
+      // 固定步长更新 (60Hz)
+      while (accumulator >= FIXED_DELTA) {
+        if (gameState === 'playing') {
+          updateGame(FIXED_DELTA);
+        }
+        accumulator -= FIXED_DELTA;
+      }
+
+      // 渲染
+      if (gameState === 'start') {
+        // 开始界面: 绘制静态背景 + 开始界面
+        ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+        // 简单背景
+        const skyGradient = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
+        skyGradient.addColorStop(0, '#8ecae6');
+        skyGradient.addColorStop(0.7, '#a2d2ff');
+        ctx.fillStyle = skyGradient;
+        ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+        ctx.fillStyle = '#6b8c5c';
+        ctx.fillRect(0, GROUND_Y, CANVAS_W, CANVAS_H - GROUND_Y);
+        ctx.fillStyle = '#8fbc7a';
+        ctx.fillRect(0, GROUND_Y - 2, CANVAS_W, 4);
+        drawStartScreen();
+      } else if (gameState === 'gameover') {
+        // 绘制最后一帧的游戏场景 (不更新)
+        render();
+        drawGameOverScreen();
+      } else {
+        // playing 或 paused
+        render();
+      }
+
+      requestAnimationFrame(gameLoop);
+    }
+
+    // ---------- 输入处理 ----------
+    function handleKeyDown(e) {
+      const key = e.key;
+      if (key === ' ' || key === 'Space') {
+        e.preventDefault();
+        if (gameState === 'start') {
+          // 开始游戏
+          resetGame();
+          gameState = 'playing';
+        } else if (gameState === 'playing') {
+          jump();
+        } else if (gameState === 'gameover') {
+          // 重新开始
+          resetGame();
+          gameState = 'playing';
+        }
+      }
+
+      // 暂停
+      if (key === 'p' || key === 'P' || key === 'Escape') {
+        e.preventDefault();
+        if (gameState === 'playing') {
+          gameState = 'paused';
+        } else if (gameState === 'paused') {
+          gameState = 'playing';
+        }
+      }
+    }
+
+    function handleKeyUp(e) {
+      const key = e.key;
+      if (key === ' ' || key === 'Space') {
+        e.preventDefault();
+        releaseJump();
+      }
+    }
+
+    // 鼠标点击
+    function handleCanvasClick(e) {
+      e.preventDefault();
+      if (gameState === 'start') {
+        resetGame();
+        gameState = 'playing';
+      } else if (gameState === 'playing') {
+        jump();
+      } else if (gameState === 'gameover') {
+        resetGame();
+        gameState = 'playing';
+      }
+    }
+
+    function handleCanvasMouseDown(e) {
+      // 鼠标按下等同于跳跃开始 (用于长按)
+      if (gameState === 'playing') {
+        jump();
+      }
+    }
+
+    function handleCanvasMouseUp(e) {
+      releaseJump();
+    }
+
+    // 触摸事件 (移动端支持)
+    function handleTouchStart(e) {
+      e.preventDefault();
+      if (gameState === 'start') {
+        resetGame();
+        gameState = 'playing';
+      } else if (gameState === 'playing') {
+        jump();
+      } else if (gameState === 'gameover') {
+        resetGame();
+        gameState = 'playing';
+      }
+    }
+
+    function handleTouchEnd(e) {
+      e.preventDefault();
+      releaseJump();
+    }
+
+    // ---------- 初始化 & 事件绑定 ----------
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+
+    canvas.addEventListener('click', handleCanvasClick);
+    canvas.addEventListener('mousedown', handleCanvasMouseDown);
+    canvas.addEventListener('mouseup', handleCanvasMouseUp);
+    canvas.addEventListener('touchstart', handleTouchStart, { passive: false });
+    canvas.addEventListener('touchend', handleTouchEnd, { passive: false });
+
+    // 防止页面滚动
+    window.addEventListener('keydown', (e) => {
+      if (e.key === ' ' || e.key === 'Space' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+      }
+    }, { passive: false });
+
+    // 启动游戏循环
+    requestAnimationFrame(gameLoop);
+
+    // 初始预生成一些世界 (用于开始画面)
+    generateInitialWorld();
+
+  })();
+</script>
+</body>
+</html>
