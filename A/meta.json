@@ -1,0 +1,22 @@
+{
+  "label": "A",
+  "session_id": "01a25470-c2b3-718d-9bbf-b5804c29229d",
+  "rollout": "D:\\gsb-test\\gsb-auto\\runs\\round1-01-20261208-145645\\A\\01a25470-c2b3-718d-9bbf-b5804c29229d-A.jsonl",
+  "rollout_bytes": 97532,
+  "workspace": "D:\\gsb-test\\gsb-auto\\runs\\round1-01-20261208-145645\\A\\workspace",
+  "files": [
+    "index.html",
+    "physcheck.js"
+  ],
+  "steps": 6,
+  "finished": true,
+  "duration_s": 53.79,
+  "input_tokens": 87824,
+  "output_tokens": 16210,
+  "last_message": "已完成横版像素跑酷游戏 `index.html`（单文件、零外部依赖、全部 Canvas 2D 程序化绘制）。\n\n## 实现要点\n\n**核心玩法**\n- 角色自动向右跑，`空格 / ↑ / W / 鼠标点击 / 触摸` 跳跃\n- **可变跳跃高度**：按住时长决定高度。松开跳跃键时若仍在上升，上升速度 ×0.42（`JUMP_CUT_MULT`），实测短按约 20px、长按约 60px，区别明显\n- 落地才能再跳，并额外做了 **土狼时间**（6 帧）与 **跳跃缓冲**（8 帧），手感更顺\n- 固定 60fps 逻辑步长（累加器 + 最多 5 步追帧），与显示器刷新率解耦，长时间运行不漂移\n\n**关卡生成（无必死组合）**\n- 满跳滞空帧数由 `2|v|/g` 算出，再乘以当前速度得到「水平覆盖距离」\n- 障碍宽度上限 = 水平覆盖距离 × 45%，组间距下限 = max(基础间距, 水平覆盖距离 × 85%)，速度越快间距自动放大\n- 双障碍组合会先校验总宽是否在可跳范围内，超限则自动放弃\n- 浮空平台与地面障碍错开位置，不会形成上下夹击\n- 金币支持 `line / arc / ",
+  "error": null,
+  "status": "ok",
+  "task_complete": true,
+  "prompt_file": "D:\\gsb-test\\gsb-auto\\prompts\\round1.md",
+  "prompt_chars": 970
+}
